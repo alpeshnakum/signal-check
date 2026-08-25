@@ -6,12 +6,12 @@ visitor's browser on load, stores each visit in MongoDB, and emails a report
 
 ## Layout
 
-| Path              | Role                                                        |
-| ----------------- | ---------------------------------------------------------- |
-| `index.html`      | Static home page + client collector                        |
-| `api/collect.js`  | Serverless endpoint (Vercel): save to Mongo + email        |
-| `mailer.js`       | Nodemailer transport + HTML report builder                 |
-| `server.js`       | Express server for local dev (`npm start`)                 |
+| Path                 | Role                                                     |
+| -------------------- | -------------------------------------------------------- |
+| `public/index.html`  | Static home page + client collector (served at `/`)      |
+| `api/collect.js`     | Serverless endpoint (Vercel): save to Mongo + email      |
+| `mailer.js`          | Nodemailer transport + HTML report builder               |
+| `server.js`          | Express server for local dev only (excluded from Vercel) |
 
 ## Environment variables
 

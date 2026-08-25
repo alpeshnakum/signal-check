@@ -11,7 +11,7 @@ if (!uri) {
 
 const app = express();
 app.use(express.json({ limit: "512kb" }));
-app.use(express.static(__dirname, { index: "index.html" }));
+app.use(express.static(path.join(__dirname, "public"), { index: "index.html" }));
 
 const client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
 let sessions = null;
