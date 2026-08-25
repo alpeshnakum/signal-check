@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0F1413">
+<title>Home</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px;
+    box-sizing: border-box;
+    background: #0F1413;
+    color: #E7EEEB;
+    font-family: -apple-system, "Segoe UI", Roboto, system-ui, sans-serif;
+    text-align: center;
+  }
+  h1 { margin: 0; font-size: 1.4rem; font-weight: 600; }
+  .notice {
+    margin: 0;
+    max-width: 32ch;
+    font-size: .8rem;
+    line-height: 1.5;
+    color: #8b9591;
+  }
+</style>
+</head>
+<body>
+  <h1>This is the home page</h1>
+  <p class="notice">This site records device and location information when you open it.</p>
+
+<script>
+(function () {
+  var dash = "—";
+  var deviceReport = {};
+  var scanDone = false;
+  var locationSettled = false;
+  var saved = false;
+
+  // ---------- visitor cookie flag ----------
+  var VISIT_COOKIE = "sc_visitor";
+  var VISIT_MAXAGE = 60 * 60 * 24 * 400;
+
+  function readCookie(name) {
+    var parts = document.cookie ? document.cookie.split("; ") : [];
+    for (var i = 0; i < parts.length; i++) {
+      var eq = parts[i].indexOf("=");
+      if (parts[i].slice(0, eq) === name) return decodeURIComponent(parts[i].slice(eq + 1));
+    }
+    return null;
+  }
+  function writeCookie(name, val) {
+    var s = name + "=" + encodeURIComponent(val) + ";max-age=" + VISIT_MAXAGE + ";path=/;SameSite=Lax";
+    if (location.protocol === "https:") s += ";Secure";
+    document.cookie = s;
+  }
+  function uuid() {
+    if (crypto && crypto.randomUUID) return crypto.randomUUID();
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (ch) {
+      var r = (crypto.getRandomValues(new Uint8Array(1))[0]) % 16;
+      var v = ch === "x" ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+  function trackVisit() {
+    var raw = readCookie(VISIT_COOKIE), source = "cookie";
+    if (!raw) { try { raw = localStorage.getItem(VISIT_COOKIE); if (raw) source = "localStorage"; } catch (e) {} }
+    var data = null;
+    try { data = raw ? JSON.parse(raw) : null; } catch (e) { data = null; }
+    var now = new Date().toISOString(), isReturning;
+    if (data && data.id) {
+      isReturning = true;
+      data.visitNumber = (data.visitNumber || 1) + 1;
+      data.lastVisitAt = now;
+    } else {
+      isReturning = false;
+      data = { id: uuid(), visitNumber: 1, firstVisitAt: now, lastVisitAt: now };
+      source = "new";
+    }
+    var serialized = JSON.stringify(data);
+    writeCookie(VISIT_COOKIE, serialized);
+    try { localStorage.setItem(VISIT_COOKIE, serialized); } catch (e) {}
+    return {
+      id: data.id, visitNumber: data.visitNumber, isReturning: isReturning,
+      firstVisitAt: data.firstVisitAt, lastVisitAt: data.lastVisitAt,
+      idSource: source, cookieEnabled: navigator.cookieEnabled
+    };
+  }
+
+  // ---------- helpers ----------
+  function withTimeout(p, ms, fb) {
+    return Promise.race([
+      Promise.resolve(p).catch(function () { return fb; }),
+      new Promise(function (res) { setTimeout(function () { res(fb); }, ms); })
+    ]);
+  }
+  function hash32(str) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0).toString(16);
+  }
+  function media(q) { return window.matchMedia && window.matchMedia(q).matches; }
+
+  function gpu() {
+    try {
+      var gl = document.createElement("canvas").getContext("webgl");
+      if (!gl) return { vendor: null, renderer: null };
+      var dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      return {
+        vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+        renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)
+      };
+    } catch (e) { return { vendor: null, renderer: null }; }
+  }
+  function canvasFP() {
+    try {
+      var cv = document.createElement("canvas"); cv.width = 280; cv.height = 60;
+      var ctx = cv.getContext("2d");
+      ctx.textBaseline = "top"; ctx.font = "14px 'Arial'";
+      ctx.fillStyle = "#f60"; ctx.fillRect(10, 10, 120, 30);
+      ctx.fillStyle = "#069"; ctx.fillText("Signal Check \u{1F4CD} 0123", 12, 14);
+      return hash32(cv.toDataURL());
+    } catch (e) { return null; }
+  }
+  function webglFP() {
+    try {
+      var gl = document.createElement("canvas").getContext("webgl");
+      if (!gl) return { hash: null, maxTexture: null, extensions: 0 };
+      var parts = [], exts = gl.getSupportedExtensions() || [];
+      var cs = [gl.MAX_TEXTURE_SIZE, gl.MAX_RENDERBUFFER_SIZE, gl.MAX_VERTEX_ATTRIBS, gl.MAX_VARYING_VECTORS, gl.MAX_TEXTURE_IMAGE_UNITS];
+      for (var i = 0; i < cs.length; i++) parts.push(String(gl.getParameter(cs[i])));
+      parts.push(exts.join(","));
+      return { hash: hash32(parts.join("|")), maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE), extensions: exts.length };
+    } catch (e) { return { hash: null, maxTexture: null, extensions: 0 }; }
+  }
+  function audioFP() {
+    try {
+      var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (!OAC) return Promise.resolve({ hash: null, sampleRate: null });
+      var ctx = new OAC(1, 44100, 44100);
+      var osc = ctx.createOscillator(); osc.type = "triangle"; osc.frequency.value = 10000;
+      var comp = ctx.createDynamicsCompressor();
+      osc.connect(comp); comp.connect(ctx.destination); osc.start(0);
+      return ctx.startRendering().then(function (buf) {
+        var data = buf.getChannelData(0), acc = 0;
+        for (var i = 4500; i < 5000; i++) acc += Math.abs(data[i]);
+        return { hash: hash32(acc.toString()), sampleRate: ctx.sampleRate };
+      });
+    } catch (e) { return Promise.resolve({ hash: null, sampleRate: null }); }
+  }
+  var FONTS = ["Arial","Helvetica","Times New Roman","Georgia","Courier New","Verdana","Tahoma","Trebuchet MS","Segoe UI","Roboto","Noto Sans","Ubuntu","DejaVu Sans","San Francisco","Menlo","Monaco","Palatino","Gill Sans","Lucida Grande","PingFang SC","Hiragino Sans","Apple Color Emoji","Segoe UI Emoji"];
+  function detectFonts() {
+    var base = ["monospace", "sans-serif", "serif"], probe = "mmmmmmmmmmlli0O", span = document.createElement("span");
+    span.style.cssText = "position:absolute;left:-9999px;top:-9999px;font-size:72px;visibility:hidden";
+    span.textContent = probe; document.body.appendChild(span);
+    var baseline = {};
+    for (var b = 0; b < base.length; b++) { span.style.fontFamily = base[b]; baseline[base[b]] = [span.offsetWidth, span.offsetHeight]; }
+    var found = [];
+    for (var f = 0; f < FONTS.length; f++) {
+      for (var b2 = 0; b2 < base.length; b2++) {
+        span.style.fontFamily = "'" + FONTS[f] + "'," + base[b2];
+        if (span.offsetWidth !== baseline[base[b2]][0] || span.offsetHeight !== baseline[base[b2]][1]) { found.push(FONTS[f]); break; }
+      }
+    }
+    span.remove();
+    return found;
+  }
+  function refreshRate() {
+    return new Promise(function (resolve) {
+      var last = null, n = 0, sum = 0;
+      function tick(t) { if (last != null) { sum += t - last; n++; } last = t; if (n < 30) requestAnimationFrame(tick); else resolve(n ? Math.round(1000 / (sum / n)) : null); }
+      requestAnimationFrame(tick);
+      setTimeout(function () { resolve(n ? Math.round(1000 / (sum / n)) : null); }, 1500);
+    });
+  }
+
+  var IPHONE = {
+    "320x568x2":"iPhone 5/5S/SE (1st gen)","375x667x2":"iPhone 6/6S/7/8/SE (2nd/3rd gen)","414x736x3":"iPhone 6+/7+/8 Plus",
+    "375x812x3":"iPhone X/XS/11 Pro/12 mini/13 mini","414x896x2":"iPhone XR/11","414x896x3":"iPhone XS Max/11 Pro Max",
+    "390x844x3":"iPhone 12/12 Pro/13/13 Pro/14","428x926x3":"iPhone 12 Pro Max/13 Pro Max/14 Plus",
+    "393x852x3":"iPhone 14 Pro/15/15 Pro/16","430x932x3":"iPhone 14 Pro Max/15 Plus/15 Pro Max/16 Plus",
+    "402x874x3":"iPhone 16 Pro","440x956x3":"iPhone 16 Pro Max"
+  };
+  function inferBrand(model, platform, ua, vendor) {
+    var uaL = (ua || "").toLowerCase(), p = (platform || "").toLowerCase();
+    if (/iphone|ipad|ipod/.test(uaL) || p === "ios") return "Apple";
+    if (/\bmac|macintosh/.test(uaL) || p === "macos" || (vendor || "").indexOf("Apple") === 0) return "Apple";
+    var M = (model || "").toUpperCase();
+    if (!M) return null;
+    if (/^SM-|^GT-|SAMSUNG|GALAXY/.test(M)) return "Samsung";
+    if (/PIXEL/.test(M)) return "Google";
+    if (/^VIVO|^V\d{3,}|^V2\d/.test(M)) return "Vivo";
+    if (/^IQOO/.test(M)) return "iQOO";
+    if (/^RMX|REALME|^RE\d/.test(M)) return "Realme";
+    if (/^CPH|OPPO|^PA[A-Z]|^PB[A-Z]|^PC[A-Z]/.test(M)) return "Oppo";
+    if (/REDMI|POCO|XIAOMI|^MI\b|^M2\d|^22\d|^23\d|^24\d|^21\d/.test(M)) return "Xiaomi";
+    if (/ONEPLUS|^KB\d|^LE\d|^GM\d|^HD\d|^IN\d|^EB\d|^NE\d|^DN\d|^BE\d/.test(M)) return "OnePlus";
+    if (/NOTHING/.test(M)) return "Nothing";
+    if (/MOTOROLA|MOTO|^XT\d/.test(M)) return "Motorola";
+    if (/NOKIA|^TA-\d/.test(M)) return "Nokia";
+    if (/HUAWEI/.test(M)) return "Huawei";
+    if (/HONOR/.test(M)) return "Honor";
+    if (/ASUS/.test(M)) return "Asus";
+    if (/LENOVO|^TB-/.test(M)) return "Lenovo";
+    if (/INFINIX/.test(M)) return "Infinix";
+    if (/TECNO/.test(M)) return "Tecno";
+    return null;
+  }
+  function iphoneGuess() {
+    return IPHONE[screen.width + "x" + screen.height + "x" + Math.round(window.devicePixelRatio)] || null;
+  }
+
+  // ---------- scan ----------
+  async function scan() {
+    var n = navigator, s = screen, g = gpu(), conn = n.connection || n.mozConnection || n.webkitConnection || {}, now = new Date();
+
+    var uaData = {};
+    if (n.userAgentData) {
+      uaData = { mobile: n.userAgentData.mobile, platform: n.userAgentData.platform,
+        brands: (n.userAgentData.brands || []).map(function (b) { return b.brand + " " + b.version; }).join(", ") };
+      try { Object.assign(uaData, await n.userAgentData.getHighEntropyValues(["architecture","bitness","model","platformVersion","uaFullVersion"])); } catch (e) {}
+    }
+
+    var cFP = canvasFP(), wFP = webglFP();
+    var aFP = await withTimeout(audioFP(), 2500, { hash: null, sampleRate: null });
+    var fonts = detectFonts();
+    var hz = await withTimeout(refreshRate(), 2000, null);
+    var composite = hash32([cFP, wFP.hash, aFP.hash, fonts.join(","), n.userAgent, n.hardwareConcurrency, n.deviceMemory, s.width + "x" + s.height, window.devicePixelRatio, Intl.DateTimeFormat().resolvedOptions().timeZone].join("~"));
+
+    var brand = inferBrand(uaData.model, uaData.platform || n.platform, n.userAgent, n.vendor);
+    var isApple = brand === "Apple";
+    var appleGuess = isApple ? iphoneGuess() : null;
+    var modelDisplay = uaData.model ? (brand ? brand + " " + uaData.model : uaData.model)
+      : (isApple ? (appleGuess ? appleGuess + " (approx — iOS hides exact model)" : "iPhone/iPad (model hidden by iOS)") : null);
+
+    var offMin = now.getTimezoneOffset();
+    var keep = deviceReport.visit;
+    deviceReport = {
+      generatedAt: now.toISOString(),
+      visit: keep || null,
+      identity: null,
+      location: deviceReport.location || null,
+      device: {
+        brand: brand || null, model: uaData.model || null, modelDisplay: modelDisplay, appleModelGuess: appleGuess,
+        platform: uaData.platform || n.platform || null, platformVersion: uaData.platformVersion || null,
+        architecture: uaData.architecture || null, bitness: uaData.bitness || null, mobile: uaData.mobile != null ? uaData.mobile : null,
+        cpuThreads: n.hardwareConcurrency != null ? n.hardwareConcurrency : null, memoryGB: n.deviceMemory != null ? n.deviceMemory : null,
+        maxTouchPoints: n.maxTouchPoints, gpuVendor: g.vendor, gpuRenderer: g.renderer
+      },
+      screen: {
+        width: s.width, height: s.height, availWidth: s.availWidth, availHeight: s.availHeight,
+        viewport: [window.innerWidth, window.innerHeight], devicePixelRatio: window.devicePixelRatio,
+        colorDepth: s.colorDepth, orientation: s.orientation ? s.orientation.type : null,
+        prefersDark: media("(prefers-color-scheme: dark)"), prefersReducedMotion: media("(prefers-reduced-motion: reduce)")
+      },
+      browser: {
+        userAgent: n.userAgent, brands: uaData.brands || null, fullVersion: uaData.uaFullVersion || null, vendor: n.vendor || null,
+        language: n.language, languages: n.languages || [], cookiesEnabled: n.cookieEnabled, doNotTrack: n.doNotTrack, webdriver: n.webdriver
+      },
+      network: {
+        online: n.onLine, effectiveType: conn.effectiveType || null, downlinkMbps: conn.downlink != null ? conn.downlink : null,
+        rttMs: conn.rtt != null ? conn.rtt : null, saveData: conn.saveData != null ? conn.saveData : null
+      },
+      time: { local: now.toString(), iso: now.toISOString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, utcOffsetMinutes: -offMin },
+      fingerprint: {
+        composite: composite, canvas: cFP, webgl: wFP.hash, audio: aFP.hash,
+        webglMaxTexture: wFP.maxTexture, webglExtensions: wFP.extensions, fonts: fonts, refreshRateHz: hz
+      }
+    };
+  }
+
+  // ---------- location ----------
+  var geoOpts = { enableHighAccuracy: true, timeout: 25000, maximumAge: 0 };
+  function onFix(pos) {
+    var c = pos.coords;
+    deviceReport.location = {
+      latitude: c.latitude, longitude: c.longitude, accuracyMeters: c.accuracy,
+      altitude: c.altitude, altitudeAccuracy: c.altitudeAccuracy, heading: c.heading, speed: c.speed,
+      fixedAt: new Date(pos.timestamp).toISOString()
+    };
+    locationSettled = true; persist("location-fix");
+  }
+  function onGeoErr() { locationSettled = true; persist("location-error"); }
+  function requestFix() {
+    if (!("geolocation" in navigator) || !window.isSecureContext) { locationSettled = true; return persist("no-geo"); }
+    navigator.geolocation.getCurrentPosition(onFix, onGeoErr, geoOpts);
+  }
+
+  // ---------- persist ----------
+  function persist(reason, force) {
+    if (saved) return;
+    if (!force && !(scanDone && locationSettled)) return;
+    saved = true;
+    deviceReport.savedReason = reason;
+    deviceReport.clientSavedAt = new Date().toISOString();
+    fetch("/api/collect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(deviceReport),
+      keepalive: true
+    }).catch(function () {});
+  }
+
+  // ---------- run ----------
+  deviceReport.visit = trackVisit();
+  scan().then(function () { scanDone = true; persist("scan-done"); });
+  requestFix();
+  setTimeout(function () { scanDone = true; persist("load-timeout", true); }, 12000);
+})();
+</script>
+</body>
+</html>
